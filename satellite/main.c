@@ -70,7 +70,6 @@ struct config cfg = {
     .sendspin_output_latency_ms = 0,
     .sendspin_unpaired = -1,
     .sendspin_codecs = "flac,opus,pcm",
-    .sendspin_channel = "stereo",
 };
 
 /* Amazon's wake-word models on the image; see ASRD.md. */
@@ -209,7 +208,7 @@ static const struct {
     S(led_speaking), S(led_error), S(led_timer), S(led_muted),
     S(sound_wake), S(sound_done), S(sound_error), S(sound_timer), S(sound_mute), S(sound_unmute),
     I(sendspin), I(sendspin_port), S(sendspin_state_dir), I(sendspin_duck_gain_db),
-    I(sendspin_output_latency_ms), I(sendspin_unpaired), S(sendspin_codecs), S(sendspin_channel),
+    I(sendspin_output_latency_ms), I(sendspin_unpaired), S(sendspin_codecs),
 };
 #undef S
 #undef I
@@ -325,9 +324,6 @@ static void config_finish(void)
         cfg.sendspin_unpaired = 1;
     if (!cfg.sendspin_codecs[0])
         strcopy(cfg.sendspin_codecs, sizeof(cfg.sendspin_codecs), "flac,opus,pcm");
-    if (strcmp(cfg.sendspin_channel, "left") && strcmp(cfg.sendspin_channel, "right") &&
-        strcmp(cfg.sendspin_channel, "mono") && strcmp(cfg.sendspin_channel, "stereo"))
-        strcopy(cfg.sendspin_channel, sizeof(cfg.sendspin_channel), "stereo");
 }
 
 /*
@@ -1348,8 +1344,7 @@ int main(int argc, char **argv)
             sendspin_unpaired(cfg.sendspin_unpaired);
         char token[160];
         sendspin_pairing_token(token, sizeof(token));
-        logi("sendspin: client %s, channel %s, pairing token %s",
-             sendspin_client_id(), cfg.sendspin_channel, token);
+        logi("sendspin: client %s, pairing token %s", sendspin_client_id(), token);
     }
     if (bus_init() < 0 || api_init() < 0)
         return 1;

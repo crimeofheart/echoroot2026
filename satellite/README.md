@@ -120,10 +120,10 @@ and pairing (token in Home Assistant; identity and pairing state under
 `sendspin_state_dir`, default `/etc/echo-satellite-sendspin`). `sendspin = 0`
 disables it.
 
-`sendspin_channel` selects `stereo` (default), `left`, `right` or `mono` (mix
-L+R). Set one Echo to `left` and another to `right` to use them as a stereo
-pair from a stereo Sendspin stream. Mono Sendspin streams are expanded to both
-local outputs.
+Channel selection is handled by Music Assistant's per-player **Output Channel
+Mode** (Stereo, Left channel only, Right channel only, Mono), like crumpet and
+donut: set one Echo to Left and another to Right, then group them as a stereo
+pair. Mono streams are also expanded to both local outputs.
 
 See `echo-satellite.conf` for all Sendspin options and `sendspin/LICENSE` for
 the MIT-licensed Sendspin client code.

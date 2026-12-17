@@ -92,20 +92,3 @@ int statefile_write(const char *path, mode_t mode, const void *data, size_t len)
         unlink(tmp);
     return rc;
 }
-
-void sendspin_apply_channel(int16_t *pcm, size_t frames)
-{
-    const char *ch = cfg.sendspin_channel;
-    if (!strcmp(ch, "left")) {
-        for (size_t i = 0; i < frames; i++)
-            pcm[2 * i + 1] = pcm[2 * i];
-    } else if (!strcmp(ch, "right")) {
-        for (size_t i = 0; i < frames; i++)
-            pcm[2 * i] = pcm[2 * i + 1];
-    } else if (!strcmp(ch, "mono")) {
-        for (size_t i = 0; i < frames; i++) {
-            int32_t v = ((int32_t)pcm[2 * i] + pcm[2 * i + 1]) / 2;
-            pcm[2 * i] = pcm[2 * i + 1] = (int16_t)v;
-        }
-    }
-}

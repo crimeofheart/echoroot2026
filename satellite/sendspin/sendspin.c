@@ -332,7 +332,6 @@ static void *player_thread(void *arg)
             out = o; out_cap = room;
         }
         n = rs_run(&rs, (const int16_t *)pcm, frames, step, out);
-        sendspin_apply_channel(out, n);
         if (atomic_load(&player_muted)) memset(out, 0, n * FRAME);
         else music_duck(out, n, RATE, &duck_g, (duck_active() ? settings_duck_gain() : 1.0f) * sat_digital_gain());   /* ducking and even-volume PCM gain */
         musiclight_feed(out, n, CHANNELS, RATE, music_ahead_us());   /* the ring's music effects (ringlive.c), as heard */
@@ -852,17 +851,14 @@ static const char *formats_json(void)
     for (const char *p = pref; *p; ) {
         size_t n = strcspn(p, ",");
         int flac = n == 4 && !strncmp(p, "flac", 4), pcm = n == 3 && !strncmp(p, "pcm", 3);
-        if (flac || pcm || (n == 4 && !strncmp(p, "opus", 4))) {
+        if (flac || pcm || (n == 4 && !strncmp(p, "opus", 4)))
             o += snprintf(out + o, sizeof out - o, "%s{\"codec\":\"%.*s\",\"channels\":%d,\"sample_rate\":%d,\"bit_depth\":16}", o ? "," : "", (int)n, p, CHANNELS, RATE);
-            o += snprintf(out + o, sizeof out - o, "%s{\"codec\":\"%.*s\",\"channels\":1,\"sample_rate\":%d,\"bit_depth\":16}", o ? "," : "", (int)n, p, RATE);
-        }
         any |= flac || pcm;
         p += n; if (*p == ',') p++;
     }
     if (!any)
-        snprintf(out + o, sizeof out - o, "%s{\"codec\":\"pcm\",\"channels\":%d,\"sample_rate\":%d,\"bit_depth\":16},"
-                 "{\"codec\":\"pcm\",\"channels\":1,\"sample_rate\":%d,\"bit_depth\":16}",
-                 o ? "," : "", CHANNELS, RATE, RATE);
+        snprintf(out + o, sizeof out - o, "%s{\"codec\":\"pcm\",\"channels\":%d,\"sample_rate\":%d,\"bit_depth\":16}",
+                 o ? "," : "", CHANNELS, RATE);
     return out;
 }
 

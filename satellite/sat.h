@@ -76,7 +76,6 @@ struct config {
     int sendspin_output_latency_ms;
     int sendspin_unpaired;       /* -1: keep the state file, 0/1: force */
     char sendspin_codecs[64];
-    char sendspin_channel[16];   /* stereo, left, right, mono */
 };
 extern struct config cfg;
 
