@@ -12,16 +12,19 @@ CC      := $(HOST)/bin/arm-buildroot-linux-gnueabi-gcc
 SYSROOT := $(HOST)/arm-buildroot-linux-gnueabi/sysroot
 IMG     := $(TOP)/rootfs/out
 
-CFLAGS  := -std=gnu99 -O2 -g -Wall -Wextra -Wshadow -Wformat=2 \
+CFLAGS  := -std=gnu11 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Wshadow -Wformat=2 \
            -I$(SYSROOT)/usr/include/dbus-1.0 -I$(SYSROOT)/usr/lib/dbus-1.0/include
 LDFLAGS := -Wl,-rpath-link,$(IMG)/usr/lib -Wl,-rpath-link,$(IMG)/lib \
            -Wl,-rpath-link,$(IMG)/usr/lib/pulseaudio -Wl,-rpath-link,$(IMG)/usr/local/lib \
            -Wl,-rpath,/usr/local/lib
 LIBS    := $(IMG)/usr/lib/libdbus-1.so.3 $(IMG)/usr/lib/libpulse-simple.so.0 \
            $(IMG)/usr/lib/libpulse.so.0 $(IMG)/usr/lib/libcurl.so.4 \
-           $(IMG)/usr/local/lib/libshmbuffer.so -lpthread -lm
+           $(IMG)/usr/local/lib/libshmbuffer.so $(IMG)/usr/local/lib/libopus.so.0 -lpthread -lm
 
-OBJS := main.o api.o pb.o bus.o mic.o player.o
+OBJS := main.o api.o pb.o bus.o mic.o player.o volcurve.o \
+        sendspin/sendspin.o sendspin/ws.o sendspin/noise.o sendspin/hash.o \
+        sendspin/net.o sendspin/resample.o sendspin/compat.o sendspin/audio_pulse.o \
+        third_party/monocypher.o
 
 all: echo-satellite
 

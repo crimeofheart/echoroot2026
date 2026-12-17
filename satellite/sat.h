@@ -53,6 +53,7 @@ struct config {
     int noise_suppression;     /* passed to Home Assistant with each request */
     int auto_gain;
     double volume_multiplier;
+    int even_volume;           /* even volume steps: mixer at a curve point, PCM gain takes the rest */
 
     int start_timeout_ms;      /* request sent -> Home Assistant accepts */
     int listen_timeout_ms;     /* streaming microphone */
@@ -66,6 +67,16 @@ struct config {
 
     char sound_wake[160], sound_done[160], sound_error[160];
     char sound_timer[160], sound_mute[160], sound_unmute[160];
+
+    /* Sendspin (Music Assistant) music player */
+    int sendspin;
+    int sendspin_port;
+    char sendspin_state_dir[128];
+    int sendspin_duck_gain_db;
+    int sendspin_output_latency_ms;
+    int sendspin_unpaired;       /* -1: keep the state file, 0/1: force */
+    char sendspin_codecs[64];
+    char sendspin_channel[16];   /* stereo, left, right, mono */
 };
 extern struct config cfg;
 
@@ -149,6 +160,7 @@ void api_va_announce_finished(int success);
 void api_media_state(void);
 void api_mute_state(void);       /* tell Home Assistant the "Mute" switch's state */
 void api_ring_state(void);       /* ... and the "Timer ringing" sensor's */
+void api_sendspin_state(void);   /* ... and the Sendspin unpaired switch / pairing token */
 
 /* ---- main.c: callbacks into the state machine -------------------------- */
 
@@ -172,6 +184,7 @@ int sat_mic_muted(void);
 void sat_mute_command(int muted);                 /* Home Assistant's "Mute" switch */
 int sat_ringing(void);
 void sat_stop_ringing(void);                      /* Home Assistant's "Stop ringing" button */
+void sat_sendspin_unpaired(int on);               /* Home Assistant's "Sendspin unpaired" switch */
 
 struct wake_word {
     const char *id, *phrase, *model;
@@ -187,4 +200,13 @@ void sat_button(const char *name, int state);
 void sat_volume_changed(int volume);
 void sat_audio_mute_changed(int muted);
 
+/* from main.c for the Sendspin shims */
+int sat_volume_get(void);
+void sat_volume_set(int volume);
+float sat_digital_gain(void);            /* software PCM gain from the even-volume curve (1.0 if off) */
+int sat_volume_mix_target(int percent);  /* MainVolume point to use for a logical volume */
+float sat_volume_gain(int percent);      /* software gain that completes sat_volume_mix_target() */
+int sat_duck_active(void);
+
+#include "sendspin/sendspin.h"
 #endif

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 #include <dbus/dbus.h>
 
@@ -18,6 +19,9 @@
 
 static DBusConnection *conn;
 static int lost;
+/* Sendspin session threads may set the volume too; one recursive lock for the
+ * connection (signal filters run under it and may call bus_set_* again). */
+static pthread_mutex_t bus_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 
 /* Read an integer argument whatever integer type the sender chose. */
 static int arg_u64(DBusMessageIter *it, uint64_t *out)
@@ -135,44 +139,60 @@ int bus_init(void)
     };
     DBusError err;
 
+    dbus_threads_init_default();
+    pthread_mutex_lock(&bus_lock);
     dbus_error_init(&err);
     conn = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
     if (!conn) {
         loge("bus: cannot connect to the system bus: %s", err.message ? err.message : "?");
         dbus_error_free(&err);
+        pthread_mutex_unlock(&bus_lock);
         return -1;
     }
     dbus_connection_set_exit_on_disconnect(conn, FALSE);
-    if (!dbus_connection_add_filter(conn, filter, NULL, NULL))
+    if (!dbus_connection_add_filter(conn, filter, NULL, NULL)) {
+        pthread_mutex_unlock(&bus_lock);
         return -1;
+    }
     for (size_t i = 0; i < sizeof(rules) / sizeof(rules[0]); i++) {
         dbus_bus_add_match(conn, rules[i], &err);
         if (dbus_error_is_set(&err)) {
             loge("bus: add match failed: %s", err.message);
             dbus_error_free(&err);
+            pthread_mutex_unlock(&bus_lock);
             return -1;
         }
     }
     dbus_connection_flush(conn);
+    pthread_mutex_unlock(&bus_lock);
     return 0;
 }
 
 int bus_fd(void)
 {
     int fd = -1;
-    if (!conn || !dbus_connection_get_unix_fd(conn, &fd))
-        return -1;
+    pthread_mutex_lock(&bus_lock);
+    if (conn && dbus_connection_get_unix_fd(conn, &fd))
+        ;
+    else
+        fd = -1;
+    pthread_mutex_unlock(&bus_lock);
     return fd;
 }
 
 int bus_dispatch(void)
 {
-    if (!conn)
+    pthread_mutex_lock(&bus_lock);
+    if (!conn) {
+        pthread_mutex_unlock(&bus_lock);
         return -1;
+    }
     dbus_connection_read_write(conn, 0);
     while (dbus_connection_dispatch(conn) == DBUS_DISPATCH_DATA_REMAINS)
         ;
-    return lost ? -1 : 0;
+    int rc = lost ? -1 : 0;
+    pthread_mutex_unlock(&bus_lock);
+    return rc;
 }
 
 static DBusMessage *prop_call(const char *svc, const char *verb, const char *prop, const char *type)
@@ -185,9 +205,11 @@ static DBusMessage *prop_call(const char *svc, const char *verb, const char *pro
 
 static void send_noreply(DBusMessage *m)
 {
+    pthread_mutex_lock(&bus_lock);
     dbus_message_set_no_reply(m, TRUE);
     dbus_connection_send(conn, m, NULL);
     dbus_connection_flush(conn);
+    pthread_mutex_unlock(&bus_lock);
     dbus_message_unref(m);
 }
 
@@ -227,7 +249,9 @@ static DBusMessage *get_call(const char *svc, const char *prop, const char *type
     if (!conn || lost || !(m = prop_call(svc, "get", prop, type)))
         return NULL;
     dbus_error_init(&err);
+    pthread_mutex_lock(&bus_lock);
     reply = dbus_connection_send_with_reply_and_block(conn, m, 500, &err);
+    pthread_mutex_unlock(&bus_lock);
     dbus_message_unref(m);
     if (!reply) {
         logd("bus: get %s %s: %s", svc, prop, err.message ? err.message : "no reply");

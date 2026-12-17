@@ -67,6 +67,8 @@ word and "finished speaking detection" settings. See [HA.md](../HA.md).
 | Mute | switch | On: the microphones are off, as after a press of the mute button. Follows the button and can be switched from Home Assistant |
 | Timer ringing | binary sensor | On while a finished timer rings |
 | Stop ringing | button | Silences a ringing timer, also one that waits for a conversation to end. Does nothing else |
+| Sendspin unpaired | switch | Allows unpaired (Sentinel key) Sendspin servers; off means paired servers only |
+| Sendspin pairing token | text sensor | Diagnostic token to enter in Music Assistant when pairing |
 
 A satellite that was added before these entities existed gets them the next
 time Home Assistant connects (restart the satellite or reload the
@@ -88,11 +90,11 @@ and resampling.
 | Response says "continue conversation" | Listen again without wake word | |
 | Announcement, question from Home Assistant | Play chime and message; for a question, listen afterwards | `dialog-talk` |
 | Timer finished | Ring until silenced or `ring_seconds` pass; if a conversation is going on, ring after it | `ready_timer` |
-| Wake word while something plays or rings | Silence it and listen | |
-| "Computer, stop" (`asrd` hears "stop" locally) | The wake word silenced the sound; the request it opened is dropped | |
-| Action button | Silence ring or playback, abort a request, or start a request without wake word | |
-| Mute button | Hardware mic cut by `buttond`; sound and ring pattern here | `mics-off_on` |
-| "Mute" switch in Home Assistant | `buttond` is asked to act as if the button was pressed; no sound, the ring shows it | `mics-off_on` |
+| Wake word while something plays or rings | Silence it and listen; Sendspin music is ducked while the request runs | |
+| "Computer, stop" (`asrd` hears "stop" locally) | The wake word silenced the sound; the request it opened is dropped; Sendspin playback is paused | |
+| Action button | With Sendspin linked: play/pause; double = next, triple = previous. Otherwise silence ring or playback, abort a request, or start a request without wake word | |
+| Mute button | Hardware mic cut by `buttond`; sound and ring pattern here; Sendspin music keeps playing | `mics-off_on` |
+| "Mute" switch in Home Assistant | `buttond` is asked to act as if the button was pressed; no sound, the ring shows it; Sendspin music keeps playing | `mics-off_on` |
 | Wake word while muted | Ignored (cannot happen while the hardware cut works) | |
 | "Stop ringing" button in Home Assistant | Silence a ringing timer | |
 | Error from Home Assistant, timeout | Back to idle after 1.5 s | `error` |
@@ -100,6 +102,31 @@ and resampling.
 Volume ring and speaker volume stay with the stock `audioCtrl`. The media
 player entity forwards volume and mute from Home Assistant to it and plays
 URLs (stop, no pause).
+
+With `even_volume = 1` (default) the satellite maps each volume step to an
+even dB curve: `MainVolume` is set to the nearest measured curve point and the
+remainder is applied as a smooth PCM gain to all playback (Sendspin, TTS,
+media and sounds). The physical volume wheel still works; `even_volume = 0`
+restores the stock curve. The logical volume is kept in `state_file`, so a
+restart does not land on a curve point as the new volume.
+
+### Sendspin (Music Assistant)
+
+The satellite is a Sendspin music player for Music Assistant: it advertises
+`_sendspin._tcp` over mDNS (when `mdns_file` is set), listens on
+`sendspin_port` (default 8928), and supports FLAC, Opus and PCM stereo and mono
+streams, controller role, volume and mute sync, ducking during voice requests,
+and pairing (token in Home Assistant; identity and pairing state under
+`sendspin_state_dir`, default `/etc/echo-satellite-sendspin`). `sendspin = 0`
+disables it.
+
+`sendspin_channel` selects `stereo` (default), `left`, `right` or `mono` (mix
+L+R). Set one Echo to `left` and another to `right` to use them as a stereo
+pair from a stereo Sendspin stream. Mono Sendspin streams are expanded to both
+local outputs.
+
+See `echo-satellite.conf` for all Sendspin options and `sendspin/LICENSE` for
+the MIT-licensed Sendspin client code.
 
 ### Microphone level
 

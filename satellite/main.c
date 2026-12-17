@@ -14,6 +14,7 @@
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,7 @@
 #include <strings.h>
 #include <syslog.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -43,6 +45,7 @@ struct config cfg = {
     .asr_runtime_switch = 1,
     .mic_gain_db = 20,
     .volume_multiplier = 1.0,
+    .even_volume = 1,
     .start_timeout_ms = 5000,
     .listen_timeout_ms = 30000,
     .think_timeout_ms = 60000,
@@ -60,6 +63,14 @@ struct config cfg = {
     .sound_timer = EARCON "system_alerts_melodic_01_short.wav",
     .sound_mute = EARCON "controls_buttons_mic_off.wav",
     .sound_unmute = EARCON "controls_buttons_mic_on.wav",
+    .sendspin = 1,
+    .sendspin_port = 8928,
+    .sendspin_state_dir = "/etc/echo-satellite-sendspin",
+    .sendspin_duck_gain_db = 16,
+    .sendspin_output_latency_ms = 0,
+    .sendspin_unpaired = -1,
+    .sendspin_codecs = "flac,opus,pcm",
+    .sendspin_channel = "stereo",
 };
 
 /* Amazon's wake-word models on the image; see ASRD.md. */
@@ -106,7 +117,10 @@ static int continue_conversation;
 static int mic_muted;                /* microphones off: mute button or Home Assistant's switch */
 static int mute_want = -1;           /* state Home Assistant asked buttond for; -1: none pending */
 static uint64_t mute_want_until;
-static int audio_muted, volume = -1; /* speaker, from audioCtrl */
+static _Atomic int audio_muted = 0, volume = -1; /* speaker, from audioCtrl */
+static _Atomic int vol_pending, vol_dirty;
+static int vol_enforce_pending, vol_save_seen;
+static uint64_t vol_enforce_at, vol_save_at;
 static int ringing, ring_pending;
 static uint64_t ring_until;
 static int asr_ready;
@@ -114,6 +128,9 @@ static const struct wake_word *active_ww = &wake_words[0];
 static char led_current[48];
 static uint64_t t_wake, t_request;   /* latency bookkeeping */
 static volatile sig_atomic_t quit;
+static int btn_pending, btn_count;
+static uint64_t btn_deadline;
+extern const char *core_name;
 
 /* ---- util ---------------------------------------------------------------- */
 
@@ -185,11 +202,14 @@ static const struct {
     S(mic_shm), S(pulse_server), S(pulse_sink), I(tts_rate), I(tls_insecure),
     S(locale), S(wake_word), S(state_file), S(model_dir), S(asr_restart_cmd), I(asr_runtime_switch),
     I(mic_gain_db), I(noise_suppression), I(auto_gain), { "volume_multiplier", T_DBL, &cfg.volume_multiplier, 0 },
+    I(even_volume),
     I(start_timeout_ms), I(listen_timeout_ms), I(think_timeout_ms), I(conversation_timeout_s),
     I(ring_seconds), I(ring_gap_ms),
     S(led_idle), S(led_wake), S(led_listening), S(led_thinking),
     S(led_speaking), S(led_error), S(led_timer), S(led_muted),
     S(sound_wake), S(sound_done), S(sound_error), S(sound_timer), S(sound_mute), S(sound_unmute),
+    I(sendspin), I(sendspin_port), S(sendspin_state_dir), I(sendspin_duck_gain_db),
+    I(sendspin_output_latency_ms), I(sendspin_unpaired), S(sendspin_codecs), S(sendspin_channel),
 };
 #undef S
 #undef I
@@ -287,6 +307,27 @@ static void config_finish(void)
     }
     if (cfg.tts_rate < 8000 || cfg.tts_rate > 48000)
         cfg.tts_rate = 48000;
+    if (cfg.sendspin_port < 1 || cfg.sendspin_port > 65535)
+        cfg.sendspin_port = 8928;
+    if (!cfg.sendspin_state_dir[0])
+        strcopy(cfg.sendspin_state_dir, sizeof(cfg.sendspin_state_dir), "/etc/echo-satellite-sendspin");
+    if (cfg.sendspin_duck_gain_db < 0)
+        cfg.sendspin_duck_gain_db = 0;
+    if (cfg.sendspin_duck_gain_db > 60)
+        cfg.sendspin_duck_gain_db = 60;
+    if (cfg.sendspin_output_latency_ms < 0)
+        cfg.sendspin_output_latency_ms = 0;
+    if (cfg.sendspin_output_latency_ms > 1000)
+        cfg.sendspin_output_latency_ms = 1000;
+    if (cfg.sendspin_unpaired < 0)
+        cfg.sendspin_unpaired = -1;
+    else if (cfg.sendspin_unpaired > 0)
+        cfg.sendspin_unpaired = 1;
+    if (!cfg.sendspin_codecs[0])
+        strcopy(cfg.sendspin_codecs, sizeof(cfg.sendspin_codecs), "flac,opus,pcm");
+    if (strcmp(cfg.sendspin_channel, "left") && strcmp(cfg.sendspin_channel, "right") &&
+        strcmp(cfg.sendspin_channel, "mono") && strcmp(cfg.sendspin_channel, "stereo"))
+        strcopy(cfg.sendspin_channel, sizeof(cfg.sendspin_channel), "stereo");
 }
 
 /*
@@ -295,7 +336,7 @@ static void config_finish(void)
  */
 static void mdns_publish(void)
 {
-    char want[1024], have[1024] = "", name[400] = "", mac[13] = "";
+    char want[2048], have[2048] = "", name[400] = "", mac[13] = "", sspin[600] = "";
     size_t n = 0;
     FILE *f;
 
@@ -313,6 +354,8 @@ static void mdns_publish(void)
     for (const char *p = cfg.mac; *p && n < 12; p++)
         if (*p != ':')
             mac[n++] = (char)tolower((unsigned char)*p);
+    if (cfg.sendspin)
+        sendspin_mdns(cfg.sendspin_port, sspin, sizeof(sspin));
     snprintf(want, sizeof(want),
              "<?xml version=\"1.0\" standalone='no'?>\n"
              "<!DOCTYPE service-group SYSTEM \"avahi-service.dtd\">\n"
@@ -327,21 +370,25 @@ static void mdns_publish(void)
              "    <txt-record>friendly_name=%s</txt-record>\n"
              "    <txt-record>network=wifi</txt-record>\n"
              "  </service>\n"
+             "%s"
              "</service-group>\n",
-             cfg.name, cfg.port, mac, name);
+             cfg.name, cfg.port, mac, name, sspin);
     if ((f = fopen(cfg.mdns_file, "r"))) {
         n = fread(have, 1, sizeof(have) - 1, f);
         have[n] = 0;
         fclose(f);
     }
-    if (!strcmp(want, have))
+    if (!strcmp(want, have)) {
+        chmod(cfg.mdns_file, 0644);
         return;
+    }
     if (!(f = fopen(cfg.mdns_file, "w"))) {
         logw("%s: %s", cfg.mdns_file, strerror(errno));
         return;
     }
     fputs(want, f);
     fclose(f);
+    chmod(cfg.mdns_file, 0644);   /* avahi-daemon runs unprivileged */
     logi("mDNS service written to %s", cfg.mdns_file);
 }
 
@@ -355,7 +402,7 @@ static const struct wake_word *find_wake_word(const char *id)
 
 static void state_load(void)
 {
-    char line[64] = "";
+    char line[64];
     const struct wake_word *w = find_wake_word(cfg.wake_word);
     FILE *f = fopen(cfg.state_file, "r");
 
@@ -365,9 +412,16 @@ static void state_load(void)
         active_ww = w;
     if (!f)
         return;
-    if (fgets(line, sizeof(line), f) && !strncmp(line, "wake_word=", 10) &&
-        (w = find_wake_word(trim(line + 10))))
-        active_ww = w;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = trim(line);
+        if (!strncmp(p, "wake_word=", 10) && (w = find_wake_word(p + 10)))
+            active_ww = w;
+        else if (cfg.even_volume && !strncmp(p, "volume=", 7)) {
+            int v = atoi(p + 7);
+            if (v >= 0 && v <= 100)
+                atomic_store(&volume, v);
+        }
+    }
     fclose(f);
 }
 
@@ -379,6 +433,9 @@ static void state_save(void)
         return;
     }
     fprintf(f, "wake_word=%s\n", active_ww->id);
+    int v = atomic_load(&volume);
+    if (cfg.even_volume && v >= 0 && v <= 100)
+        fprintf(f, "volume=%d\n", v);
     fclose(f);
 }
 
@@ -937,8 +994,9 @@ void sat_stop_ringing(void)
 
 int sat_media_state(float *vol, int *muted)
 {
-    *vol = volume < 0 ? 0.0f : (float)volume / 100.0f;
-    *muted = audio_muted;
+    int cur = atomic_load(&volume);
+    *vol = cur < 0 ? 0.0f : (float)cur / 100.0f;
+    *muted = atomic_load(&audio_muted);
     if (play_kind != PK_MEDIA)
         return 1;                      /* MEDIA_PLAYER_STATE_IDLE */
     return media_announcing ? 4 : 2;   /* ANNOUNCING : PLAYING */
@@ -950,7 +1008,36 @@ static void set_volume(int v)
         v = 0;
     if (v > 100)
         v = 100;
-    bus_set_int(SVC_AUDIOD, "MainVolume", v);   /* audioCtrl answers with MainVolumeChanged */
+    atomic_store(&volume, v);
+    int target = cfg.even_volume ? sat_volume_mix_target(v) : v;
+    bus_set_int(SVC_AUDIOD, "MainVolume", target);
+    atomic_store(&vol_pending, 1);
+    atomic_store(&vol_dirty, 1);
+}
+
+int sat_volume_get(void)
+{
+    int v = atomic_load(&volume);
+    return v < 0 ? 0 : v;
+}
+void sat_volume_set(int v) { set_volume(v); }
+float sat_digital_gain(void)
+{
+    if (!cfg.even_volume)
+        return 1.0f;
+    if (atomic_load(&audio_muted))
+        return 0.0f;
+    int v = atomic_load(&volume);
+    return v < 0 ? 1.0f : sat_volume_gain(v);
+}
+void sat_sendspin_unpaired(int on)
+{
+    sendspin_unpaired(on);
+    api_sendspin_state();
+}
+int sat_duck_active(void)
+{
+    return state != ST_IDLE || ringing || (play_kind != PK_NONE && play_kind != PK_MEDIA);
 }
 
 void sat_media_command(int has_command, int command, int has_volume, float vol,
@@ -967,8 +1054,8 @@ void sat_media_command(int has_command, int command, int has_volume, float vol,
             break;
         case 3: bus_set_int(SVC_AUDIOD, "Mute", 1); break;
         case 4: bus_set_int(SVC_AUDIOD, "Mute", 0); break;
-        case 6: set_volume((volume < 0 ? 40 : volume) + 5); break;
-        case 7: set_volume((volume < 0 ? 40 : volume) - 5); break;
+        case 6: set_volume((atomic_load(&volume) < 0 ? 40 : atomic_load(&volume)) + 5); break;
+        case 7: set_volume((atomic_load(&volume) < 0 ? 40 : atomic_load(&volume)) - 5); break;
         default: logd("media: command %d not supported", command); break;
         }
     }
@@ -977,6 +1064,7 @@ void sat_media_command(int has_command, int command, int has_volume, float vol,
             logw("media: busy, not playing %s", url);
             return;
         }
+        sendspin_pause();
         stop_playback();
         media_announcing = announcement;
         play_start(PK_MEDIA, &url, 1, 0);
@@ -1016,6 +1104,7 @@ void sat_local_command(const char *cmd)
         return;
     /* "Computer, stop": the wake word already silenced whatever was playing
      * and opened a request. Drop that request, nothing was asked. */
+    sendspin_stop();
     ring_stop();
     if (state == ST_STARTING || state == ST_LISTENING || state == ST_THINKING) {
         abort_run();
@@ -1106,8 +1195,18 @@ void sat_button(const char *name, int st)
 {
     logd("button %s %d", name, st);
     if (!strcmp(name, "uber")) {
-        if (st == BTN_DOWN)
+        if (st == BTN_DOWN) {
+            if (state == ST_IDLE && !ringing && play_kind != PK_MEDIA && sendspin_handles_button()) {
+                if (btn_count < 3)
+                    btn_count++;
+                if (!btn_pending) {
+                    btn_pending = 1;
+                    btn_deadline = now_ms() + 350;
+                }
+                return;
+            }
             action_button();
+        }
     } else if (!strcmp(name, "mute")) {
         if (st == BTN_MUTE_ON || st == BTN_MUTE_OFF) {
             /* No sound when Home Assistant asked for it: the ring shows it. */
@@ -1115,22 +1214,41 @@ void sat_button(const char *name, int st)
             mute_want = -1;
             set_mic_muted(st == BTN_MUTE_ON, !from_ha);
         }
+    } else if (!strcmp(name, "volume")) {
+        /* In even-volume mode step the logical volume here; audioCtrl still
+         * lights its ring and may move MainVolume, which we pull back to the
+         * curve point in the event loop. */
+        if (cfg.even_volume && (st == 1 || st == 2)) {
+            int v = atomic_load(&volume);
+            if (v < 0)
+                v = 40;
+            set_volume(v + (st == 2 ? 3 : -3));
+        }
     }
-    /* "volume": audioCtrl handles the ring itself and reports the result. */
 }
 
 void sat_volume_changed(int v)
 {
-    if (v == volume)
+    if (cfg.even_volume) {
+        int cur = atomic_load(&volume);
+        int target = cur >= 0 ? sat_volume_mix_target(cur) : -1;
+        if (v != target) {   /* stock audioCtrl moved MainVolume: pull it back */
+            vol_enforce_pending = 1;
+            vol_enforce_at = now_ms() + 60;
+        }
         return;
-    volume = v;
-    api_media_state();
+    }
+    if (v == atomic_load(&volume))
+        return;
+    atomic_store(&volume, v);
+    atomic_store(&vol_pending, 1);
 }
 
 void sat_audio_mute_changed(int muted)
 {
-    audio_muted = !!muted;
+    atomic_store(&audio_muted, !!muted);
     api_media_state();
+    sendspin_mute_changed(muted);
 }
 
 /* ---- main ---------------------------------------------------------------- */
@@ -1144,16 +1262,33 @@ static void on_signal(int sig)
 /* Services that were not up yet when we started. */
 static void probe_services(void)
 {
+    static int services_ready;
     char s[16];
     int v;
 
     if (!asr_ready && bus_get_str(SVC_ASR, "Ready", s, sizeof(s)) == 0 && !strcmp(s, "Yes"))
         asr_setup();
-    if (volume < 0 && bus_get_int(SVC_AUDIOD, "MainVolume", &v) == 0) {
-        volume = v;
+    if (!services_ready && bus_get_int(SVC_AUDIOD, "MainVolume", &v) == 0) {
+        int cur = atomic_load(&volume);
+        if (cur < 0) {
+            if (v < 0)
+                v = 0;
+            if (v > 100)
+                v = 100;
+            atomic_store(&volume, v);
+            cur = v;
+        }
+        if (cfg.even_volume) {
+            int target = sat_volume_mix_target(cur);
+            if (target != v)
+                bus_set_int(SVC_AUDIOD, "MainVolume", target);
+        }
         if (bus_get_int(SVC_AUDIOD, "Mute", &v) == 0)
-            audio_muted = !!v;
+            atomic_store(&audio_muted, !!v);
+        services_ready = 1;
         api_media_state();
+        sendspin_volume_changed(cur);
+        sendspin_mute_changed(atomic_load(&audio_muted));
     }
 }
 
@@ -1199,6 +1334,23 @@ int main(int argc, char **argv)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
+    if (cfg.sendspin) {
+        if (mkdir(cfg.sendspin_state_dir, 0700) < 0 && errno != EEXIST)
+            logw("sendspin: cannot create state directory %s: %s", cfg.sendspin_state_dir, strerror(errno));
+        setenv("HASSMIC_STATE", cfg.sendspin_state_dir, 1);
+        char lat[32];
+        snprintf(lat, sizeof(lat), "%d", cfg.sendspin_output_latency_ms);
+        setenv("HASSMIC_OUTPUT_LATENCY_MS", lat, 1);
+        setenv("HASSMIC_SENDSPIN_CODECS", cfg.sendspin_codecs, 1);
+        core_name = cfg.friendly_name;
+        sendspin_init();
+        if (cfg.sendspin_unpaired >= 0)
+            sendspin_unpaired(cfg.sendspin_unpaired);
+        char token[160];
+        sendspin_pairing_token(token, sizeof(token));
+        logi("sendspin: client %s, channel %s, pairing token %s",
+             sendspin_client_id(), cfg.sendspin_channel, token);
+    }
     if (bus_init() < 0 || api_init() < 0)
         return 1;
     mdns_publish();
@@ -1207,6 +1359,8 @@ int main(int argc, char **argv)
         loge("cannot start the playback thread");
         return 1;
     }
+    if (cfg.sendspin && sendspin_start(cfg.sendspin_port) < 0)
+        logw("sendspin: cannot start listener on %d", cfg.sendspin_port);
     mic_open();   /* retried on the first request if the buffer is not there yet */
 
     if (bus_get_int(SVC_BUTTOND, "muteState", &v) == 0)
@@ -1232,6 +1386,14 @@ int main(int argc, char **argv)
             timeout = deadline > now ? (int)(deadline - now) : 0;
         if (ringing && ring_until < now + (uint64_t)timeout)
             timeout = ring_until > now ? (int)(ring_until - now) : 0;
+        if (btn_pending && btn_deadline < now + (uint64_t)timeout)
+            timeout = btn_deadline > now ? (int)(btn_deadline - now) : 0;
+        if (atomic_load(&vol_pending) && timeout > 40)
+            timeout = 40;
+        if (vol_enforce_pending && vol_enforce_at < now + (uint64_t)timeout)
+            timeout = vol_enforce_at > now ? (int)(vol_enforce_at - now) : 0;
+        if (vol_save_seen && vol_save_at < now + (uint64_t)timeout)
+            timeout = vol_save_at > now ? (int)(vol_save_at - now) : 0;
 
         if (poll(fds, (nfds_t)n, timeout) < 0 && errno != EINTR) {
             loge("poll: %s", strerror(errno));
@@ -1252,6 +1414,41 @@ int main(int argc, char **argv)
             pump_microphone();
 
         now = now_ms();
+        if (atomic_exchange(&vol_pending, 0)) {
+            int cur = sat_volume_get();
+            api_media_state();
+            sendspin_volume_changed(cur);
+            if (cfg.even_volume) {
+                vol_enforce_pending = 1;
+                vol_enforce_at = now + 60;
+            }
+        }
+        if (cfg.even_volume && vol_enforce_pending && now >= vol_enforce_at) {
+            vol_enforce_pending = 0;
+            int cur = atomic_load(&volume);
+            if (cur >= 0)
+                bus_set_int(SVC_AUDIOD, "MainVolume", sat_volume_mix_target(cur));
+        }
+        if (atomic_exchange(&vol_dirty, 0)) {
+            vol_save_seen = 1;
+            vol_save_at = now + 3000;
+        }
+        if (vol_save_seen && now >= vol_save_at) {
+            vol_save_seen = 0;
+            state_save();
+        }
+        if (btn_pending && now >= btn_deadline) {
+            int presses = btn_count;
+            btn_pending = btn_count = 0;
+            if (presses == 1) {
+                if (!sendspin_button())
+                    action_button();
+            } else if (presses == 2) {
+                sendspin_skip(1);
+            } else if (presses >= 3) {
+                sendspin_skip(-1);
+            }
+        }
         if (deadline && now >= deadline)
             on_deadline();
         if (ringing && now >= ring_until)
@@ -1274,6 +1471,8 @@ int main(int argc, char **argv)
     }
 
     /* Leave the device quiet and dark. */
+    if (vol_save_seen || atomic_load(&vol_dirty))
+        state_save();
     player_stop();
     strcopy(led_current, sizeof(led_current), "");
     if (cfg.led_idle[0])

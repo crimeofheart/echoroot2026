@@ -9,6 +9,7 @@
  * signalled through a pipe.
  */
 #include <errno.h>
+#include <math.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -61,6 +62,7 @@ struct stream {
     size_t carry_len;
     int started_sent;
     int failed;
+    float gain;               /* smoothed digital volume gain */
 };
 
 static void post(unsigned job, int what, int status)
@@ -117,6 +119,7 @@ static int open_pa(struct stream *s, const pa_sample_spec *spec)
         return -1;
     }
     s->spec = *spec;
+    s->gain = sat_digital_gain();
     return 0;
 }
 
@@ -173,6 +176,32 @@ static int parse_header(struct stream *s)
     }
 }
 
+static void apply_gain(struct stream *s, uint8_t *buf, size_t bytes)
+{
+    float target = sat_digital_gain();
+
+    if (s->gain == 1.0f && target == 1.0f)
+        return;
+    if (s->gain == 0.0f && target == 0.0f) {
+        memset(buf, 0, bytes);
+        return;
+    }
+    unsigned per_s = s->spec.rate * (unsigned)s->spec.channels;
+    const float k = 1.0f / (0.030f * (float)(per_s ? per_s : 96000));
+    for (size_t i = 0; i + 1 < bytes; i += 2) {
+        if (s->gain != target) {
+            s->gain += (target - s->gain) * k;
+            if (fabsf(s->gain - target) < 1e-4f)
+                s->gain = target;
+        }
+        int16_t v;
+        memcpy(&v, buf + i, 2);
+        long x = lrintf((float)v * s->gain);
+        v = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+        memcpy(buf + i, &v, 2);
+    }
+}
+
 static int write_pcm(struct stream *s, const uint8_t *p, size_t len)
 {
     size_t frame = pa_frame_size(&s->spec);
@@ -207,6 +236,7 @@ static int write_pcm(struct stream *s, const uint8_t *p, size_t len)
         }
         if (!whole)
             continue;
+        apply_gain(s, tmp, whole);
         if (pa_simple_write(s->pa, tmp, whole, &err) < 0) {
             loge("player: write failed: %s", pa_strerror(err));
             s->failed = 1;
@@ -272,6 +302,7 @@ static int play_item(struct stream *s, CURL *curl, const char *item)
     s->hdr_done = 0;
     s->carry_len = 0;
     s->failed = 0;
+    s->gain = sat_digital_gain();
     logd("player: job %u: %s", s->job, item);
 
     if (is_url(item)) {

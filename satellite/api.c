@@ -31,8 +31,9 @@ enum {
     MSG_DISCONNECT_REQ = 5, MSG_DISCONNECT_RESP = 6, MSG_PING_REQ = 7, MSG_PING_RESP = 8,
     MSG_DEVICE_INFO_REQ = 9, MSG_DEVICE_INFO_RESP = 10,
     MSG_LIST_ENTITIES_REQ = 11, MSG_LIST_BINARY_SENSOR = 12, MSG_LIST_SWITCH = 17,
-    MSG_LIST_ENTITIES_DONE = 19, MSG_SUBSCRIBE_STATES = 20,
-    MSG_BINARY_SENSOR_STATE = 21, MSG_SWITCH_STATE = 26, MSG_SWITCH_COMMAND = 33,
+    MSG_LIST_TEXT_SENSOR = 18, MSG_LIST_ENTITIES_DONE = 19, MSG_SUBSCRIBE_STATES = 20,
+    MSG_BINARY_SENSOR_STATE = 21, MSG_SWITCH_STATE = 26, MSG_TEXT_SENSOR_STATE = 27,
+    MSG_SWITCH_COMMAND = 33,
     MSG_LIST_BUTTON = 61, MSG_BUTTON_COMMAND = 62,
     MSG_LIST_MEDIA_PLAYER = 63, MSG_MEDIA_PLAYER_STATE = 64, MSG_MEDIA_PLAYER_COMMAND = 65,
     MSG_VA_SUBSCRIBE = 89, MSG_VA_REQUEST = 90, MSG_VA_RESPONSE = 91, MSG_VA_EVENT = 92,
@@ -63,6 +64,8 @@ enum {
 #define MUTE_KEY          0x65636802u   /* switch: microphones off */
 #define RINGING_KEY       0x65636803u   /* binary sensor: a finished timer rings */
 #define STOP_RINGING_KEY  0x65636804u   /* button */
+#define UNPAIRED_KEY      0x65636805u   /* switch: unpaired Sendspin servers may play */
+#define TOKEN_KEY         0x65636806u   /* text sensor: Sendspin pairing token */
 
 #define MAX_CONN 4
 #define RX_MAX (64 * 1024)
@@ -214,6 +217,22 @@ static void send_entities(struct conn *c)
     conn_send(c, MSG_LIST_SWITCH, &scratch);
 
     pb_reset(&scratch);
+    pb_str(&scratch, 1, "sendspin_unpaired");
+    pb_fixed32(&scratch, 2, UNPAIRED_KEY);
+    pb_str(&scratch, 3, "Sendspin unpaired");
+    pb_str(&scratch, 5, "mdi:account-arrow-right-outline");
+    conn_send(c, MSG_LIST_SWITCH, &scratch);
+
+    pb_reset(&scratch);
+    pb_str(&scratch, 1, "sendspin_pairing_token");
+    pb_fixed32(&scratch, 2, TOKEN_KEY);
+    pb_str(&scratch, 3, "Sendspin pairing token");
+    pb_str(&scratch, 5, "mdi:link-variant");
+    pb_uint(&scratch, 6, 1);
+    pb_uint(&scratch, 7, 2);
+    conn_send(c, MSG_LIST_TEXT_SENSOR, &scratch);
+
+    pb_reset(&scratch);
     pb_str(&scratch, 1, "timer_ringing");
     pb_fixed32(&scratch, 2, RINGING_KEY);
     pb_str(&scratch, 3, "Timer ringing");
@@ -251,6 +270,27 @@ void api_ring_state(void)
     for (int i = 0; i < MAX_CONN; i++)
         if (conns[i].fd >= 0 && conns[i].states)
             send_bool_state(&conns[i], MSG_BINARY_SENSOR_STATE, RINGING_KEY, sat_ringing());
+}
+
+static void send_token_state(struct conn *c)
+{
+    char token[160] = "";
+    if (cfg.sendspin)
+        sendspin_pairing_token(token, sizeof(token));
+    pb_reset(&scratch);
+    pb_fixed32(&scratch, 1, TOKEN_KEY);
+    pb_str(&scratch, 2, token);
+    conn_send(c, MSG_TEXT_SENSOR_STATE, &scratch);
+}
+
+void api_sendspin_state(void)
+{
+    for (int i = 0; i < MAX_CONN; i++)
+        if (conns[i].fd >= 0 && conns[i].states) {
+            send_bool_state(&conns[i], MSG_SWITCH_STATE, UNPAIRED_KEY,
+                            cfg.sendspin && sendspin_unpaired(-1));
+            send_token_state(&conns[i]);
+        }
 }
 
 static void send_media_state(struct conn *c)
@@ -441,6 +481,8 @@ static void on_entity_command(int type, const uint8_t *p, size_t len)
     }
     if (type == MSG_SWITCH_COMMAND && key == MUTE_KEY)
         sat_mute_command(on);
+    else if (type == MSG_SWITCH_COMMAND && key == UNPAIRED_KEY)
+        sat_sendspin_unpaired(on);
     else if (type == MSG_BUTTON_COMMAND && key == STOP_RINGING_KEY)
         sat_stop_ringing();
     else
@@ -492,6 +534,8 @@ static void handle(struct conn *c, int type, const uint8_t *p, size_t len)
         c->states = 1;
         send_media_state(c);
         send_bool_state(c, MSG_SWITCH_STATE, MUTE_KEY, sat_mic_muted());
+        send_bool_state(c, MSG_SWITCH_STATE, UNPAIRED_KEY, cfg.sendspin && sendspin_unpaired(-1));
+        send_token_state(c);
         send_bool_state(c, MSG_BINARY_SENSOR_STATE, RINGING_KEY, sat_ringing());
         break;
     case MSG_MEDIA_PLAYER_COMMAND:
