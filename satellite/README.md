@@ -53,6 +53,12 @@ options. The two worth setting:
   and receive the reply audio). Without `allow`, any host on the network can.
 - `mdns_file = /etc/avahi/services/echo-satellite.service`, so Home Assistant
   discovers the device. Otherwise add it by address.
+- `name` is optional. Unset, the satellite picks `echo`, `echo2`, ... on first
+  boot from peers advertising `_echoroot._tcp` (short random delay + MAC
+  tie-break on boot races), stores it in `name_file` (default
+  `/etc/echo-satellite.name`), and falls back to `echo-<last 4 of MAC>` if the
+  network/mDNS is unavailable. It is used for Bluetooth, mDNS, ESPHome/HA and
+  Sendspin (friendly name defaults to the capitalised version, e.g. `Echo2`).
 
 ## Home Assistant
 

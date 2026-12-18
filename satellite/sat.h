@@ -29,6 +29,8 @@ void strcopy(char *dst, size_t cap, const char *src);
 
 struct config {
     char name[32];             /* ESPHome node name (hostname style) */
+    char name_file[128];       /* persisted automatically chosen name */
+    int friendly_name_explicit;
     char friendly_name[121];
     char iface[16];            /* interface whose MAC identifies the device */
     char mac[18];

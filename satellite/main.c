@@ -27,10 +27,12 @@
 #include <unistd.h>
 
 #include "sat.h"
+#include "sendspin/net.h"
 
 #define EARCON "/usr/local/share/earcon/doppler/base/"
 
 struct config cfg = {
+    .name_file = "/etc/echo-satellite.name",
     .friendly_name = "Echo",
     .iface = "wlan0",
     .port = 6053,
@@ -197,7 +199,7 @@ static const struct {
     void *ptr;
     size_t cap;
 } options[] = {
-    S(name), S(friendly_name), S(iface), S(mac), I(port), S(allow), S(mdns_file),
+    S(name), S(name_file), S(friendly_name), S(iface), S(mac), I(port), S(allow), S(mdns_file),
     S(mic_shm), S(pulse_server), S(pulse_sink), I(tts_rate), I(tls_insecure),
     S(locale), S(wake_word), S(state_file), S(model_dir), S(asr_restart_cmd), I(asr_runtime_switch),
     I(mic_gain_db), I(noise_suppression), I(auto_gain), { "volume_multiplier", T_DBL, &cfg.volume_multiplier, 0 },
@@ -232,6 +234,8 @@ static int config_set(char *line, const char *where)
     }
     *eq = 0;
     char *key = trim(line), *val = trim(eq + 1);
+    if (!strcmp(key, "friendly_name"))
+        cfg.friendly_name_explicit = 1;
     for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); i++) {
         if (strcmp(options[i].key, key))
             continue;
@@ -289,16 +293,7 @@ static int read_mac(const char *iface, char *out)
 
 static void config_finish(void)
 {
-    if (!cfg.name[0]) {
-        char host[64] = "";
-        size_t n = 0;
-        gethostname(host, sizeof(host) - 1);
-        for (const char *p = host; *p && *p != '.' && n < sizeof(cfg.name) - 1; p++)
-            cfg.name[n++] = isalnum((unsigned char)*p) ? (char)tolower((unsigned char)*p) : '-';
-        cfg.name[n] = 0;
-        if (!n || !strcmp(cfg.name, "localhost") || !strcmp(cfg.name, "-none-"))
-            strcopy(cfg.name, sizeof(cfg.name), "echo");
-    }
+    /* cfg.name empty: auto_name_resolve() picks a network-unique name. */
     /* Home Assistant identifies the device by this address. */
     if (!cfg.mac[0] && read_mac(cfg.iface, cfg.mac) < 0) {
         logw("no MAC address on %s; set \"mac\" in the configuration", cfg.iface);
@@ -326,6 +321,281 @@ static void config_finish(void)
         strcopy(cfg.sendspin_codecs, sizeof(cfg.sendspin_codecs), "flac,opus,pcm");
 }
 
+/* ---- automatically chosen name ------------------------------------------ */
+
+static void mac_compact(const char *mac, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (const char *p = mac; *p && n + 1 < cap; p++)
+        if (isxdigit((unsigned char)*p))
+            out[n++] = (char)tolower((unsigned char)*p);
+    out[n] = 0;
+}
+
+static int read_name_file(char *out, size_t cap)
+{
+    char line[64];
+    FILE *f = cfg.name_file[0] ? fopen(cfg.name_file, "r") : NULL;
+    if (!f)
+        return 0;
+    if (!fgets(line, sizeof(line), f)) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    char *p = trim(line);
+    if (!*p || strlen(p) >= cap)
+        return 0;
+    strcopy(out, cap, p);
+    return 1;
+}
+
+static void write_name_file(void)
+{
+    if (!cfg.name_file[0])
+        return;
+    FILE *f = fopen(cfg.name_file, "w");
+    if (!f) {
+        logw("name: %s: %s", cfg.name_file, strerror(errno));
+        return;
+    }
+    fprintf(f, "%s\n", cfg.name);
+    fchmod(fileno(f), 0644);
+    fclose(f);
+}
+
+/* Unique-instance Avahi service advertising cfg.name for peer discovery.
+ * Instance name includes the MAC so Avahi never renames it on collision. */
+static void write_name_claim(void)
+{
+    char mac[16], dir[160], path[256], want[1024], have[1024] = "";
+    size_t n;
+
+    if (!cfg.mdns_file[0] || !cfg.name[0])
+        return;
+    mac_compact(cfg.mac, mac, sizeof(mac));
+    if (!mac[0])
+        return;
+    const char *slash = strrchr(cfg.mdns_file, '/');
+    if (slash) {
+        size_t d = (size_t)(slash - cfg.mdns_file);
+        if (!d)
+            d = 1;
+        if (d >= sizeof(dir))
+            d = sizeof(dir) - 1;
+        memcpy(dir, cfg.mdns_file, d);
+        dir[d] = 0;
+    } else {
+        strcopy(dir, sizeof(dir), ".");
+    }
+    snprintf(path, sizeof(path), "%s/echoroot-%s.service", dir, mac);
+    snprintf(want, sizeof(want),
+             "<?xml version=\"1.0\" standalone='no'?>\n"
+             "<!DOCTYPE service-group SYSTEM \"avahi-service.dtd\">\n"
+             "<!-- written by echo-satellite -->\n"
+             "<service-group>\n"
+             "  <name>echoroot-%s</name>\n"
+             "  <service>\n"
+             "    <type>_echoroot._tcp</type>\n"
+             "    <port>%d</port>\n"
+             "    <txt-record>name=%s</txt-record>\n"
+             "    <txt-record>mac=%s</txt-record>\n"
+             "  </service>\n"
+             "</service-group>\n", mac, cfg.port, cfg.name, mac);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        n = fread(have, 1, sizeof(have) - 1, f);
+        have[n] = 0;
+        fclose(f);
+    }
+    if (!strcmp(want, have)) {
+        chmod(path, 0644);
+        return;
+    }
+    if (!(f = fopen(path, "w"))) {
+        logw("name: %s: %s", path, strerror(errno));
+        return;
+    }
+    fputs(want, f);
+    fchmod(fileno(f), 0644);
+    fclose(f);
+}
+
+static void friendly_name_from_name(void)
+{
+    if (cfg.friendly_name_explicit || !cfg.name[0])
+        return;
+    strcopy(cfg.friendly_name, sizeof(cfg.friendly_name), cfg.name);
+    cfg.friendly_name[0] = (char)toupper((unsigned char)cfg.friendly_name[0]);
+}
+
+static int self_mac(char *out, size_t cap)
+{
+    mac_compact(cfg.mac, out, cap);
+    return out[0] != 0;
+}
+
+static int name_used_by_other(const char *name, const struct mdns_peer *peers, int n,
+                              const char *me, char *other_mac, size_t other_cap)
+{
+    for (int i = 0; i < n; i++) {
+        if (strcasecmp(peers[i].mac, me) && !strcasecmp(peers[i].name, name)) {
+            if (other_mac && other_cap)
+                strcopy(other_mac, other_cap, peers[i].mac);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void fallback_name(char *out, size_t cap)
+{
+    char mac[16];
+    mac_compact(cfg.mac, mac, sizeof(mac));
+    size_t n = strlen(mac);
+    const char *tail = n >= 4 ? mac + n - 4 : mac;
+    snprintf(out, cap, "echo-%s", tail);
+}
+
+static uint64_t random_u64(void)
+{
+    uint64_t v = 0;
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (f) {
+        if (fread(&v, 1, sizeof(v), f) != sizeof(v))
+            v = 0;
+        fclose(f);
+    }
+    if (!v) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        v = (uint64_t)ts.tv_nsec * 6364136223846793005ULL ^ (uint64_t)getpid() ^ (uint64_t)time(NULL);
+    }
+    return v;
+}
+
+static void pick_free_name(const struct mdns_peer *peers, int n, const char *preferred,
+                           char *out, size_t cap)
+{
+    char me[16];
+    self_mac(me, sizeof(me));
+    if (preferred && *preferred && !name_used_by_other(preferred, peers, n, me, NULL, 0)) {
+        strcopy(out, cap, preferred);
+        return;
+    }
+    char cand[32];
+    for (int i = 1; i < 1000; i++) {
+        if (i == 1)
+            strcopy(cand, sizeof(cand), "echo");
+        else
+            snprintf(cand, sizeof(cand), "echo%d", i);
+        if (!name_used_by_other(cand, peers, n, me, NULL, 0)) {
+            strcopy(out, cap, cand);
+            return;
+        }
+    }
+    fallback_name(out, cap);
+}
+
+/* Explicit name wins; else persisted name; else lowest free echo/echo2/...
+ * advertised on _echoroot._tcp.  If the network/mDNS is unavailable, fall
+ * back to a deterministic echo-<last 4 of MAC>.  New allocations (and name
+ * conflicts) announce a claim, then re-probe; if two chose the same name in
+ * parallel, the higher MAC yields to the next free name (lower MAC wins). */
+static void auto_name_resolve(void)
+{
+    char saved[32] = "", cand[32] = "", me[16] = "", other[16] = "", chosen[32];
+
+    if (cfg.name[0]) {
+        friendly_name_from_name();
+        write_name_claim();
+        return;
+    }
+    int have_saved = read_name_file(saved, sizeof(saved));
+    self_mac(me, sizeof(me));
+
+    if (!cfg.mdns_file[0]) {
+        if (have_saved)
+            strcopy(cfg.name, sizeof(cfg.name), saved);
+        else {
+            fallback_name(cfg.name, sizeof(cfg.name));
+            write_name_file();
+        }
+        friendly_name_from_name();
+        logi("name: %s (%s)", cfg.name, have_saved ? "saved" : "mDNS off, MAC fallback");
+        return;
+    }
+
+    int online = 0;
+    for (int i = 0; i < 5 && !online; i++) {
+        if ((online = net_online()))
+            break;
+        usleep(200000);
+    }
+    if (!online) {
+        if (have_saved)
+            strcopy(cfg.name, sizeof(cfg.name), saved);
+        else {
+            fallback_name(cfg.name, sizeof(cfg.name));
+            write_name_file();
+        }
+        friendly_name_from_name();
+        write_name_claim();
+        logi("name: %s (%s)", cfg.name, have_saved ? "saved" : "offline, MAC fallback");
+        return;
+    }
+
+    /* Short random delay before the probe so devices booting together do not
+     * all read the same empty table before anyone has claimed a name. */
+    if (!have_saved)
+        usleep((useconds_t)(random_u64() % 800) * 1000);
+
+    struct mdns_peer peers[64];
+    int np = mdns_browse_echoroot(peers, sizeof(peers) / sizeof(peers[0]));
+
+    if (have_saved) {
+        if (!name_used_by_other(saved, peers, np, me, other, sizeof(other))) {
+            strcopy(cfg.name, sizeof(cfg.name), saved);
+            friendly_name_from_name();
+            write_name_claim();
+            logi("name: %s (saved)", cfg.name);
+            return;
+        }
+        if (strcmp(me, other) < 0) {
+            strcopy(cfg.name, sizeof(cfg.name), saved);
+            friendly_name_from_name();
+            write_name_claim();
+            logi("name: %s (saved, kept over higher MAC %s)", cfg.name, other);
+            return;
+        }
+        logw("name: saved %s is used by %s, choosing another", saved, other);
+    }
+
+    pick_free_name(peers, np, NULL, cand, sizeof(cand));
+    for (int attempt = 0; attempt < 5; attempt++) {
+        strcopy(cfg.name, sizeof(cfg.name), cand);
+        write_name_claim();
+        /* Let avahi-daemon publish the claim, then look for a peer that made
+         * the same choice during the race. */
+        usleep((useconds_t)(700 + random_u64() % 300) * 1000);
+        struct mdns_peer again[64];
+        int na = mdns_browse_echoroot(again, sizeof(again) / sizeof(again[0]));
+        if (!name_used_by_other(cfg.name, again, na, me, other, sizeof(other)))
+            break;
+        if (strcmp(me, other) < 0) {
+            logi("name: %s kept (lower MAC than %s)", cfg.name, other);
+            break;
+        }
+        logi("name: conflict on %s with %s, yielding", cfg.name, other);
+        pick_free_name(again, na, NULL, cand, sizeof(cand));
+    }
+    strcopy(chosen, sizeof(chosen), cfg.name);
+    write_name_file();
+    friendly_name_from_name();
+    write_name_claim();
+    logi("name: %s (auto)", chosen);
+}
+
 /*
  * Announce the device the way ESPHome does, so Home Assistant discovers it.
  * avahi-daemon picks the file up by itself.
@@ -336,6 +606,7 @@ static void mdns_publish(void)
     size_t n = 0;
     FILE *f;
 
+    write_name_claim();
     if (!cfg.mdns_file[0])
         return;
     for (const char *p = cfg.friendly_name; *p && n < sizeof(name) - 6; p++) {
@@ -1354,6 +1625,7 @@ int main(int argc, char **argv)
         if (config_set(overrides[i], "-o") < 0)
             return 2;
     config_finish();
+    auto_name_resolve();
     state_load();
     logi("echo-satellite " SAT_VERSION ", wake word \"%s\"", active_ww->phrase);
 

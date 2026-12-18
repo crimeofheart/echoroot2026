@@ -169,9 +169,11 @@ lipc-set-prop com.doppler.btmd.bluetooth enablePhonePairing 1
 This will make it discoverable for 5 Minutes as `echo`. Turn the switch off to stop discovery early.
 Switch on Bluetooth searching mode on your Smartphone or PC and pair with it.
 The stock Bluetooth stack exposes Echo as a speaker-only A2DP sink.
-The Bluetooth name follows the satellite `name` setting (the host name by default, lowercased).
-On a second Echo set `name = echo2` in `/etc/echo-satellite.conf` (and restart the satellite) so
-its mDNS, Home Assistant and Bluetooth names all become `echo2`; similarly `echo3`, etc.
+The Bluetooth name follows the satellite `name` setting. By default the first Echo claims
+`echo`, a second Echo on the same LAN claims `echo2`, then `echo3`, etc.; the chosen name is
+persisted in `/etc/echo-satellite.name`. If mDNS/network is not available during the first
+boot it falls back to `echo-<last 4 hex of MAC>`. Set `name = ...` in
+`/etc/echo-satellite.conf` only to override automatic naming.
 
 ## MPD
 Storing music on the Echo is likely a bad idea for huge collections. But using MPD there's a
