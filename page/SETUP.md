@@ -162,12 +162,13 @@ grep echo-satellite /var/log/messages
 ```
 
 ## Bluetooth
-On your Smartphone switch on Bluetooth searching mode, then on the Echo execute:
+In Home Assistant turn on the satellite's **Bluetooth discoverable** switch (or press **Bluetooth pairing**), or on the Echo execute:
 ```
 lipc-set-prop com.doppler.btmd.bluetooth enablePhonePairing 1
 ```
-This will make it discoverable for 5 Minutes as something like `dp-dev-0`.
-Simply pair your Smartphone with it.
+This will make it discoverable for 5 Minutes as `echo`. Turn the switch off to stop discovery early.
+Switch on Bluetooth searching mode on your Smartphone or PC and pair with it.
+The stock Bluetooth stack exposes Echo as a speaker-only A2DP sink.
 
 ## MPD
 Storing music on the Echo is likely a bad idea for huge collections. But using MPD there's a

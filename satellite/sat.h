@@ -123,11 +123,13 @@ int mic_read(int16_t *buf, int max_samples);   /* samples read, 0 if none */
 #define SVC_LEDD    "com.doppler.ledd"
 #define SVC_BUTTOND "com.doppler.buttond"
 #define SVC_AUDIOD  "com.doppler.audiod"
+#define SVC_BTMD    "com.doppler.btmd.bluetooth"
 
 int bus_init(void);
 int bus_fd(void);
 int bus_dispatch(void);          /* -1 if the bus connection was lost */
 void bus_set_str(const char *svc, const char *prop, const char *val);
+void bus_bluez_discoverable(int on);   /* set BlueZ Adapter.Discoverable */
 void bus_set_int(const char *svc, const char *prop, int val);
 int bus_get_int(const char *svc, const char *prop, int *out);
 int bus_get_str(const char *svc, const char *prop, char *out, size_t cap);
@@ -160,6 +162,7 @@ void api_media_state(void);
 void api_mute_state(void);       /* tell Home Assistant the "Mute" switch's state */
 void api_ring_state(void);       /* ... and the "Timer ringing" sensor's */
 void api_sendspin_state(void);   /* ... and the Sendspin unpaired switch / pairing token */
+void api_bluetooth_state(void);  /* ... and the Bluetooth discoverable switch */
 
 /* ---- main.c: callbacks into the state machine -------------------------- */
 
@@ -183,6 +186,10 @@ int sat_mic_muted(void);
 void sat_mute_command(int muted);                 /* Home Assistant's "Mute" switch */
 int sat_ringing(void);
 void sat_stop_ringing(void);                      /* Home Assistant's "Stop ringing" button */
+void sat_bluetooth_pairing(void);                 /* Home Assistant's "Bluetooth pairing" button */
+void sat_bluetooth_set_discoverable(int on);      /* Home Assistant's "Bluetooth discoverable" switch */
+int sat_bluetooth_discoverable(void);
+void sat_bluetooth_pairing_changed(int pairing);  /* btmd PairingModeChanged signal */
 void sat_sendspin_unpaired(int on);               /* Home Assistant's "Sendspin unpaired" switch */
 
 struct wake_word {

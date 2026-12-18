@@ -126,6 +126,9 @@ static DBusHandlerResult filter(DBusConnection *c, DBusMessage *m, void *user)
     } else if (dbus_message_is_signal(m, SVC_AUDIOD, "MuteChanged")) {
         if (int_args(m, a, 1) == 1)
             sat_audio_mute_changed((int)a[0]);
+    } else if (dbus_message_is_signal(m, SVC_BTMD, "PairingModeChanged")) {
+        s = first_str_arg(m);
+        sat_bluetooth_pairing_changed(s && !strcmp(s, "Pairing"));
     }
     return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 }
@@ -136,6 +139,7 @@ int bus_init(void)
         "type='signal',interface='" SVC_ASR "'",
         "type='signal',interface='" SVC_BUTTOND "'",
         "type='signal',interface='" SVC_AUDIOD "'",
+        "type='signal',interface='" SVC_BTMD "'",
     };
     DBusError err;
 
@@ -234,6 +238,68 @@ void bus_set_int(const char *svc, const char *prop, int val)
     dbus_message_append_args(m, DBUS_TYPE_INT32, &v, DBUS_TYPE_INVALID);
     logd("bus: %s %s = %d", svc, prop, val);
     send_noreply(m);
+}
+
+/* btmd's enablePhonePairing only enters pairing mode; to stop discovery and
+ * pairing mode, set BlueZ's Adapter.Discoverable false directly.  btmd sees
+ * the property change and ends pairing mode. */
+void bus_bluez_discoverable(int on)
+{
+    DBusMessage *m, *reply;
+    DBusError err;
+    DBusMessageIter it, var;
+    const char *adapter = NULL;
+    char path[160];
+    dbus_bool_t val = on ? TRUE : FALSE;
+
+    if (!conn || lost)
+        return;
+    dbus_error_init(&err);
+    m = dbus_message_new_method_call("org.bluez", "/", "org.bluez.Manager", "DefaultAdapter");
+    if (!m)
+        return;
+    pthread_mutex_lock(&bus_lock);
+    reply = dbus_connection_send_with_reply_and_block(conn, m, 500, &err);
+    pthread_mutex_unlock(&bus_lock);
+    dbus_message_unref(m);
+    if (!reply) {
+        logw("bus: bluez DefaultAdapter: %s", err.message ? err.message : "no reply");
+        dbus_error_free(&err);
+        return;
+    }
+    if (!dbus_message_get_args(reply, &err, DBUS_TYPE_OBJECT_PATH, &adapter,
+                               DBUS_TYPE_INVALID) || !adapter) {
+        logw("bus: bluez adapter path: %s", err.message ? err.message : "no path");
+        dbus_error_free(&err);
+        dbus_message_unref(reply);
+        return;
+    }
+    snprintf(path, sizeof(path), "%s", adapter);
+    dbus_message_unref(reply);
+
+    m = dbus_message_new_method_call("org.bluez", path, "org.bluez.Adapter", "SetProperty");
+    if (!m)
+        return;
+    dbus_message_iter_init_append(m, &it);
+    const char *prop = "Discoverable";
+    if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &prop) ||
+        !dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "b", &var) ||
+        !dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &val) ||
+        !dbus_message_iter_close_container(&it, &var)) {
+        dbus_message_unref(m);
+        return;
+    }
+    pthread_mutex_lock(&bus_lock);
+    reply = dbus_connection_send_with_reply_and_block(conn, m, 500, &err);
+    pthread_mutex_unlock(&bus_lock);
+    if (reply) {
+        dbus_message_unref(reply);
+        logd("bus: bluez %s Discoverable = %d", path, on);
+    } else {
+        logw("bus: bluez %s Discoverable: %s", path, err.message ? err.message : "no reply");
+        dbus_error_free(&err);
+    }
+    dbus_message_unref(m);
 }
 
 /*

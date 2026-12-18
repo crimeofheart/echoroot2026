@@ -388,6 +388,7 @@ merge: extract br2echo/images/rootfs.tar
 	@cp -ra additional/misto out/etc/
 	@mkdir -p out/var/local/bluez
 	@ln -s /etc/bluetooth/dopplerAudio.conf out/var/local/bluez/audio.conf
+	@sed -i 's/^Name = .*/Name = echo/' out/etc/bluetooth/main.conf
 	@echo "sshd:x:1000:" >> out/etc/group
 	@echo "sshd:x:1000:1000:SSH drop priv user:/:/bin/false" >> out/etc/passwd
 	@mkdir -p out/var/empty

@@ -67,6 +67,8 @@ word and "finished speaking detection" settings. See [HA.md](../HA.md).
 | Mute | switch | On: the microphones are off, as after a press of the mute button. Follows the button and can be switched from Home Assistant |
 | Timer ringing | binary sensor | On while a finished timer rings |
 | Stop ringing | button | Silences a ringing timer, also one that waits for a conversation to end. Does nothing else |
+| Bluetooth pairing | button | Makes Echo discoverable as an A2DP speaker (`echo`, ~5 min) for pairing a phone or PC. Stock Bluetooth stack does the rest |
+| Bluetooth discoverable | switch | Follows btmd pairing mode; turning it off stops discovery and pairing mode early |
 | Sendspin unpaired | switch | Allows unpaired (Sentinel key) Sendspin servers; off means paired servers only |
 | Sendspin pairing token | text sensor | Diagnostic token to enter in Music Assistant when pairing |
 

@@ -988,6 +988,37 @@ void sat_stop_ringing(void)
     ring_stop();
 }
 
+static int bt_discoverable;
+
+void sat_bluetooth_pairing(void)
+{
+    logi("bluetooth: phone pairing mode requested by Home Assistant");
+    bus_set_str(SVC_BTMD, "enablePhonePairing", "1");
+}
+
+void sat_bluetooth_set_discoverable(int on)
+{
+    logi("bluetooth: discoverable %s requested by Home Assistant", on ? "on" : "off");
+    if (on)
+        bus_set_str(SVC_BTMD, "enablePhonePairing", "1");
+    else
+        bus_bluez_discoverable(0);
+}
+
+int sat_bluetooth_discoverable(void)
+{
+    return bt_discoverable;
+}
+
+void sat_bluetooth_pairing_changed(int pairing)
+{
+    if (bt_discoverable == pairing)
+        return;
+    bt_discoverable = pairing;
+    logi("bluetooth: discoverable %s", pairing ? "on" : "off");
+    api_bluetooth_state();
+}
+
 int sat_media_state(float *vol, int *muted)
 {
     int cur = atomic_load(&volume);

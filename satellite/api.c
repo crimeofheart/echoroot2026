@@ -66,6 +66,8 @@ enum {
 #define STOP_RINGING_KEY  0x65636804u   /* button */
 #define UNPAIRED_KEY      0x65636805u   /* switch: unpaired Sendspin servers may play */
 #define TOKEN_KEY         0x65636806u   /* text sensor: Sendspin pairing token */
+#define BT_PAIRING_KEY    0x65636807u   /* button: make Echo discoverable as A2DP sink */
+#define BT_DISCOVERABLE_KEY 0x65636808u /* switch: Bluetooth discoverable on/off */
 
 #define MAX_CONN 4
 #define RX_MAX (64 * 1024)
@@ -224,6 +226,13 @@ static void send_entities(struct conn *c)
     conn_send(c, MSG_LIST_SWITCH, &scratch);
 
     pb_reset(&scratch);
+    pb_str(&scratch, 1, "bluetooth_discoverable");
+    pb_fixed32(&scratch, 2, BT_DISCOVERABLE_KEY);
+    pb_str(&scratch, 3, "Bluetooth discoverable");
+    pb_str(&scratch, 5, "mdi:bluetooth");
+    conn_send(c, MSG_LIST_SWITCH, &scratch);
+
+    pb_reset(&scratch);
     pb_str(&scratch, 1, "sendspin_pairing_token");
     pb_fixed32(&scratch, 2, TOKEN_KEY);
     pb_str(&scratch, 3, "Sendspin pairing token");
@@ -244,6 +253,13 @@ static void send_entities(struct conn *c)
     pb_fixed32(&scratch, 2, STOP_RINGING_KEY);
     pb_str(&scratch, 3, "Stop ringing");
     pb_str(&scratch, 5, "mdi:timer-off");
+    conn_send(c, MSG_LIST_BUTTON, &scratch);
+
+    pb_reset(&scratch);
+    pb_str(&scratch, 1, "bluetooth_pairing");
+    pb_fixed32(&scratch, 2, BT_PAIRING_KEY);
+    pb_str(&scratch, 3, "Bluetooth pairing");
+    pb_str(&scratch, 5, "mdi:bluetooth-connect");
     conn_send(c, MSG_LIST_BUTTON, &scratch);
 
     conn_send(c, MSG_LIST_ENTITIES_DONE, NULL);
@@ -291,6 +307,14 @@ void api_sendspin_state(void)
                             cfg.sendspin && sendspin_unpaired(-1));
             send_token_state(&conns[i]);
         }
+}
+
+void api_bluetooth_state(void)
+{
+    for (int i = 0; i < MAX_CONN; i++)
+        if (conns[i].fd >= 0 && conns[i].states)
+            send_bool_state(&conns[i], MSG_SWITCH_STATE, BT_DISCOVERABLE_KEY,
+                            sat_bluetooth_discoverable());
 }
 
 static void send_media_state(struct conn *c)
@@ -483,8 +507,12 @@ static void on_entity_command(int type, const uint8_t *p, size_t len)
         sat_mute_command(on);
     else if (type == MSG_SWITCH_COMMAND && key == UNPAIRED_KEY)
         sat_sendspin_unpaired(on);
+    else if (type == MSG_SWITCH_COMMAND && key == BT_DISCOVERABLE_KEY)
+        sat_bluetooth_set_discoverable(on);
     else if (type == MSG_BUTTON_COMMAND && key == STOP_RINGING_KEY)
         sat_stop_ringing();
+    else if (type == MSG_BUTTON_COMMAND && key == BT_PAIRING_KEY)
+        sat_bluetooth_pairing();
     else
         logd("api: command for unknown entity %08x", (unsigned)key);
 }
@@ -535,6 +563,7 @@ static void handle(struct conn *c, int type, const uint8_t *p, size_t len)
         send_media_state(c);
         send_bool_state(c, MSG_SWITCH_STATE, MUTE_KEY, sat_mic_muted());
         send_bool_state(c, MSG_SWITCH_STATE, UNPAIRED_KEY, cfg.sendspin && sendspin_unpaired(-1));
+        send_bool_state(c, MSG_SWITCH_STATE, BT_DISCOVERABLE_KEY, sat_bluetooth_discoverable());
         send_token_state(c);
         send_bool_state(c, MSG_BINARY_SENSOR_STATE, RINGING_KEY, sat_ringing());
         break;
