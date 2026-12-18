@@ -240,24 +240,19 @@ void bus_set_int(const char *svc, const char *prop, int val)
     send_noreply(m);
 }
 
-/* btmd's enablePhonePairing only enters pairing mode; to stop discovery and
- * pairing mode, set BlueZ's Adapter.Discoverable false directly.  btmd sees
- * the property change and ends pairing mode. */
-void bus_bluez_discoverable(int on)
+/* Find BlueZ's default adapter object path (e.g. /org/bluez/686/hci0). */
+static int bluez_default_adapter(char *path, size_t cap)
 {
     DBusMessage *m, *reply;
     DBusError err;
-    DBusMessageIter it, var;
     const char *adapter = NULL;
-    char path[160];
-    dbus_bool_t val = on ? TRUE : FALSE;
 
     if (!conn || lost)
-        return;
+        return -1;
     dbus_error_init(&err);
     m = dbus_message_new_method_call("org.bluez", "/", "org.bluez.Manager", "DefaultAdapter");
     if (!m)
-        return;
+        return -1;
     pthread_mutex_lock(&bus_lock);
     reply = dbus_connection_send_with_reply_and_block(conn, m, 500, &err);
     pthread_mutex_unlock(&bus_lock);
@@ -265,41 +260,85 @@ void bus_bluez_discoverable(int on)
     if (!reply) {
         logw("bus: bluez DefaultAdapter: %s", err.message ? err.message : "no reply");
         dbus_error_free(&err);
-        return;
+        return -1;
     }
     if (!dbus_message_get_args(reply, &err, DBUS_TYPE_OBJECT_PATH, &adapter,
                                DBUS_TYPE_INVALID) || !adapter) {
         logw("bus: bluez adapter path: %s", err.message ? err.message : "no path");
         dbus_error_free(&err);
         dbus_message_unref(reply);
-        return;
+        return -1;
     }
-    snprintf(path, sizeof(path), "%s", adapter);
+    snprintf(path, cap, "%s", adapter);
     dbus_message_unref(reply);
+    return 0;
+}
+
+static void bluez_set_property(const char *path, const char *prop, char type,
+                               const void *value);
+static void bluez_set_property_str(const char *path, const char *prop, const char *val)
+{
+    bluez_set_property(path, prop, DBUS_TYPE_STRING, &val);
+}
+
+static void bluez_set_property_bool(const char *path, const char *prop, int on)
+{
+    dbus_bool_t v = on ? TRUE : FALSE;
+    bluez_set_property(path, prop, DBUS_TYPE_BOOLEAN, &v);
+}
+
+static void bluez_set_property(const char *path, const char *prop, char type,
+                               const void *value)
+{
+    DBusMessage *m, *reply;
+    DBusError err;
+    DBusMessageIter it, var;
+    char sig[2] = { type, 0 };
 
     m = dbus_message_new_method_call("org.bluez", path, "org.bluez.Adapter", "SetProperty");
     if (!m)
         return;
     dbus_message_iter_init_append(m, &it);
-    const char *prop = "Discoverable";
     if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &prop) ||
-        !dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "b", &var) ||
-        !dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &val) ||
+        !dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, sig, &var) ||
+        !dbus_message_iter_append_basic(&var, type, value) ||
         !dbus_message_iter_close_container(&it, &var)) {
         dbus_message_unref(m);
         return;
     }
+    dbus_error_init(&err);
     pthread_mutex_lock(&bus_lock);
     reply = dbus_connection_send_with_reply_and_block(conn, m, 500, &err);
     pthread_mutex_unlock(&bus_lock);
     if (reply) {
         dbus_message_unref(reply);
-        logd("bus: bluez %s Discoverable = %d", path, on);
+        logd("bus: bluez %s %s set", path, prop);
     } else {
-        logw("bus: bluez %s Discoverable: %s", path, err.message ? err.message : "no reply");
+        logw("bus: bluez %s %s: %s", path, prop, err.message ? err.message : "no reply");
         dbus_error_free(&err);
     }
     dbus_message_unref(m);
+}
+
+/* btmd's enablePhonePairing only enters pairing mode; to stop discovery and
+ * pairing mode, set BlueZ's Adapter.Discoverable false directly.  btmd sees
+ * the property change and ends pairing mode. */
+void bus_bluez_discoverable(int on)
+{
+    char path[160];
+    if (bluez_default_adapter(path, sizeof(path)) == 0)
+        bluez_set_property_bool(path, "Discoverable", on);
+}
+
+/* Use the satellite node name (cfg.name) as the Bluetooth adapter name, so a
+ * second Echo rooted from the same image can be called echo2, echo3, ... */
+void bus_bluez_set_name(const char *name)
+{
+    char path[160];
+    if (!name || !*name)
+        return;
+    if (bluez_default_adapter(path, sizeof(path)) == 0)
+        bluez_set_property_str(path, "Name", name);
 }
 
 /*

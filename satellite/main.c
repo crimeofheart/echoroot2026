@@ -1379,6 +1379,7 @@ int main(int argc, char **argv)
     }
     if (bus_init() < 0 || api_init() < 0)
         return 1;
+    bus_bluez_set_name(cfg.name);
     mdns_publish();
     int player_fd = player_init();
     if (player_fd < 0) {

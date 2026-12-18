@@ -130,6 +130,7 @@ int bus_fd(void);
 int bus_dispatch(void);          /* -1 if the bus connection was lost */
 void bus_set_str(const char *svc, const char *prop, const char *val);
 void bus_bluez_discoverable(int on);   /* set BlueZ Adapter.Discoverable */
+void bus_bluez_set_name(const char *name);  /* set BlueZ Adapter.Name */
 void bus_set_int(const char *svc, const char *prop, int val);
 int bus_get_int(const char *svc, const char *prop, int *out);
 int bus_get_str(const char *svc, const char *prop, char *out, size_t cap);
